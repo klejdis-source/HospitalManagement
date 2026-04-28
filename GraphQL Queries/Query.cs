@@ -115,7 +115,30 @@ public class Query
 
 
 
+    [Authorize(Roles = new[] { "Admin" })]
+    public async Task<DashboardStats> GetDashboardStats([Service] HospitalDbContext db)
+    {
+        var totalPatients = await db.Patients.CountAsync(p => !p.IsDeleted);
 
+        var today = DateTime.UtcNow.Date;
+        var appointmentsToday = await db.Appointments
+            .CountAsync(a => a.ScheduledAt.Date == today);
+
+        var totalAppointments = await db.Appointments.CountAsync();
+        var cancelledAppointments = await db.Appointments
+            .CountAsync(a => a.Status == AppointmentStatus.Cancelled);
+
+        var cancellationRate = totalAppointments == 0
+            ? 0
+            : Math.Round((double)cancelledAppointments / totalAppointments * 100, 2);
+
+        return new DashboardStats
+        {
+            TotalPatients = totalPatients,
+            AppointmentsToday = appointmentsToday,
+            CancellationRate = cancellationRate
+        };
+    }
 
 
 }
