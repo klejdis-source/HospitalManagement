@@ -12,6 +12,7 @@ namespace HospitalManagement.Data
         public DbSet<Appointment> Appointments => Set<Appointment>();
         public DbSet<MedicalRecord> MedicalRecords => Set<MedicalRecord>();
         public DbSet<User> Users => Set<User>();
+        public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

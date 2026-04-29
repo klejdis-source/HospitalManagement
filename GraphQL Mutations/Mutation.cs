@@ -56,6 +56,8 @@ namespace HospitalManagement.GraphQL.Mutations
 
             user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword);
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "ChangePassword", "User", user.Id, $"User {user.Username} changed their password.");
             return true;
         }
 
@@ -63,10 +65,11 @@ namespace HospitalManagement.GraphQL.Mutations
 
         [Authorize(Roles = new[] { "Admin", "Receptionist" })]
         public async Task<Patient> RegisterPatient(
-    string fullName, string gender, DateTime dateOfBirth,
-    string phone, string email,
-    [Service] HospitalDbContext db,
-    [Service] ITopicEventSender sender)
+            string fullName, string gender, DateTime dateOfBirth,
+            string phone, string email,
+            [Service] HospitalDbContext db,
+            [Service] ITopicEventSender sender,
+            [Service] IHttpContextAccessor httpContext)
         {
             var patient = new Patient
             {
@@ -79,6 +82,7 @@ namespace HospitalManagement.GraphQL.Mutations
             db.Patients.Add(patient);
             await db.SaveChangesAsync();
 
+            await LogAction(db, httpContext, "RegisterPatient", "Patient", patient.Id, $"Registered patient: {patient.FullName}");
             await sender.SendAsync("PatientAdmitted", patient);
             return patient;
         }
@@ -86,7 +90,8 @@ namespace HospitalManagement.GraphQL.Mutations
         [Authorize(Roles = new[] { "Admin", "Receptionist" })]
         public async Task<Patient?> UpdatePatient(
             Guid id, string? phone, string? email,
-            [Service] HospitalDbContext db)
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var patient = await db.Patients.FindAsync(id);
             if (patient == null || patient.IsDeleted)
@@ -96,17 +101,23 @@ namespace HospitalManagement.GraphQL.Mutations
             if (email != null) patient.Email = email;
 
             await db.SaveChangesAsync();
+            await LogAction(db, httpContext, "UpdatePatient", "Patient", patient.Id, $"Updated patient: {patient.FullName}");
             return patient;
         }
 
         [Authorize(Roles = new[] { "Admin" })]
-        public async Task<bool> DischargePatient(Guid id, [Service] HospitalDbContext db)
+        public async Task<bool> DischargePatient(
+            Guid id,
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var patient = await db.Patients.FindAsync(id);
             if (patient == null) throw new GraphQLException("Patient not found.");
 
             patient.IsDeleted = true;
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "DischargePatient", "Patient", patient.Id, $"Discharged patient: {patient.FullName}");
             return true;
         }
 
@@ -114,9 +125,10 @@ namespace HospitalManagement.GraphQL.Mutations
 
         [Authorize(Roles = new[] { "Admin", "Receptionist" })]
         public async Task<ScheduleAppointmentPayload> ScheduleAppointment(
-    Guid patientId, Guid doctorId, DateTime scheduledAt,
-    [Service] HospitalDbContext db,
-    [Service] ITopicEventSender sender)
+            Guid patientId, Guid doctorId, DateTime scheduledAt,
+            [Service] HospitalDbContext db,
+            [Service] ITopicEventSender sender,
+            [Service] IHttpContextAccessor httpContext)
         {
             if (scheduledAt < DateTime.UtcNow)
                 return new ScheduleAppointmentPayload(
@@ -130,7 +142,8 @@ namespace HospitalManagement.GraphQL.Mutations
                 a.Status == AppointmentStatus.Scheduled &&
                 a.ScheduledAt >= windowStart &&
                 a.ScheduledAt <= windowEnd);
-            if (conflicting != null )
+
+            if (conflicting != null)
                 return new ScheduleAppointmentPayload(
                     null, null, new ConflictError(
                         "Doctor has a conflicting appointment in this time window.",
@@ -146,6 +159,7 @@ namespace HospitalManagement.GraphQL.Mutations
             db.Appointments.Add(appointment);
             await db.SaveChangesAsync();
 
+            await LogAction(db, httpContext, "ScheduleAppointment", "Appointment", appointment.Id, $"Scheduled appointment for patient {patientId} with doctor {doctorId}.");
             await sender.SendAsync($"AppointmentScheduled_{doctorId}", appointment);
             return new ScheduleAppointmentPayload(appointment, null, null);
         }
@@ -153,7 +167,8 @@ namespace HospitalManagement.GraphQL.Mutations
         [Authorize(Roles = new[] { "Admin", "Receptionist" })]
         public async Task<ScheduleAppointmentPayload> RescheduleAppointment(
             Guid id, DateTime newScheduledAt,
-            [Service] HospitalDbContext db)
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var appointment = await db.Appointments.FindAsync(id);
             if (appointment == null)
@@ -183,6 +198,8 @@ namespace HospitalManagement.GraphQL.Mutations
 
             appointment.ScheduledAt = newScheduledAt;
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "RescheduleAppointment", "Appointment", appointment.Id, $"Rescheduled appointment to {newScheduledAt}.");
             return new ScheduleAppointmentPayload(appointment, null, null);
         }
 
@@ -190,7 +207,8 @@ namespace HospitalManagement.GraphQL.Mutations
         public async Task<bool> CancelAppointment(
             Guid id,
             [Service] HospitalDbContext db,
-            [Service] ITopicEventSender sender)
+            [Service] ITopicEventSender sender,
+            [Service] IHttpContextAccessor httpContext)
         {
             var appointment = await db.Appointments.FindAsync(id);
             if (appointment == null || appointment.Status != AppointmentStatus.Scheduled)
@@ -199,13 +217,16 @@ namespace HospitalManagement.GraphQL.Mutations
             appointment.Status = AppointmentStatus.Cancelled;
             await db.SaveChangesAsync();
 
+            await LogAction(db, httpContext, "CancelAppointment", "Appointment", appointment.Id, $"Cancelled appointment.");
             await sender.SendAsync($"AppointmentCancelled_{appointment.DoctorId}", appointment);
             return true;
         }
 
         [Authorize(Roles = new[] { "Admin", "Doctor" })]
         public async Task<Appointment?> CompleteAppointment(
-            Guid id, string? notes, [Service] HospitalDbContext db)
+            Guid id, string? notes,
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var appointment = await db.Appointments.FindAsync(id);
             if (appointment == null)
@@ -214,6 +235,8 @@ namespace HospitalManagement.GraphQL.Mutations
             appointment.Status = AppointmentStatus.Completed;
             appointment.Notes = notes;
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "CompleteAppointment", "Appointment", appointment.Id, $"Completed appointment.");
             return appointment;
         }
 
@@ -224,7 +247,8 @@ namespace HospitalManagement.GraphQL.Mutations
             Guid patientId, Guid doctorId,
             string diagnosis, string treatmentPlan,
             [Service] HospitalDbContext db,
-            [Service] ITopicEventSender sender)
+            [Service] ITopicEventSender sender,
+            [Service] IHttpContextAccessor httpContext)
         {
             var record = new MedicalRecord
             {
@@ -236,6 +260,7 @@ namespace HospitalManagement.GraphQL.Mutations
             db.MedicalRecords.Add(record);
             await db.SaveChangesAsync();
 
+            await LogAction(db, httpContext, "CreateMedicalRecord", "MedicalRecord", record.Id, $"Created medical record for patient {patientId}.");
             await sender.SendAsync($"MedicalRecordCreated_{patientId}", record);
             return record;
         }
@@ -258,6 +283,7 @@ namespace HospitalManagement.GraphQL.Mutations
             if (treatmentPlan != null) record.TreatmentPlan = treatmentPlan;
 
             await db.SaveChangesAsync();
+            await LogAction(db, httpContext, "UpdateMedicalRecord", "MedicalRecord", record.Id, $"Updated medical record.");
             return record;
         }
 
@@ -266,7 +292,8 @@ namespace HospitalManagement.GraphQL.Mutations
         [Authorize(Roles = new[] { "Admin" })]
         public async Task<Doctor> AddDoctor(
             string fullName, Speciality specialty, string licenseNumber,
-            [Service] HospitalDbContext db)
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var doctor = new Doctor
             {
@@ -276,13 +303,16 @@ namespace HospitalManagement.GraphQL.Mutations
             };
             db.Doctors.Add(doctor);
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "AddDoctor", "Doctor", doctor.Id, $"Added doctor: {doctor.FullName}");
             return doctor;
         }
 
         [Authorize(Roles = new[] { "Admin" })]
         public async Task<Doctor?> UpdateDoctor(
             Guid id, string? fullName, Speciality? specialty, string? licenseNumber,
-            [Service] HospitalDbContext db)
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var doctor = await db.Doctors.FindAsync(id);
             if (doctor == null) throw new GraphQLException("Doctor not found.");
@@ -292,17 +322,23 @@ namespace HospitalManagement.GraphQL.Mutations
             if (licenseNumber != null) doctor.LicenseNumber = licenseNumber;
 
             await db.SaveChangesAsync();
+            await LogAction(db, httpContext, "UpdateDoctor", "Doctor", doctor.Id, $"Updated doctor: {doctor.FullName}");
             return doctor;
         }
 
         [Authorize(Roles = new[] { "Admin" })]
-        public async Task<bool> DeleteDoctor(Guid id, [Service] HospitalDbContext db)
+        public async Task<bool> DeleteDoctor(
+            Guid id,
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var doctor = await db.Doctors.FindAsync(id);
             if (doctor == null) throw new GraphQLException("Doctor not found.");
 
             db.Doctors.Remove(doctor);
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "DeleteDoctor", "Doctor", id, $"Deleted doctor: {doctor.FullName}");
             return true;
         }
 
@@ -311,7 +347,8 @@ namespace HospitalManagement.GraphQL.Mutations
         [Authorize(Roles = new[] { "Admin" })]
         public async Task<User> AddUser(
             string username, string password, UserRole role, Guid? doctorId,
-            [Service] HospitalDbContext db)
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var user = new User
             {
@@ -322,18 +359,49 @@ namespace HospitalManagement.GraphQL.Mutations
             };
             db.Users.Add(user);
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "AddUser", "User", user.Id, $"Added user: {user.Username} with role {user.Role}");
             return user;
         }
 
         [Authorize(Roles = new[] { "Admin" })]
-        public async Task<bool> DeleteUser(Guid id, [Service] HospitalDbContext db)
+        public async Task<bool> DeleteUser(
+            Guid id,
+            [Service] HospitalDbContext db,
+            [Service] IHttpContextAccessor httpContext)
         {
             var user = await db.Users.FindAsync(id);
             if (user == null) throw new GraphQLException("User not found.");
 
             db.Users.Remove(user);
             await db.SaveChangesAsync();
+
+            await LogAction(db, httpContext, "DeleteUser", "User", id, $"Deleted user: {user.Username}");
             return true;
+        }
+
+        // - Private Helper -
+
+        private async Task LogAction(
+            HospitalDbContext db,
+            IHttpContextAccessor httpContext,
+            string action,
+            string entityName,
+            Guid? entityId = null,
+            string? details = null)
+        {
+            var username = httpContext.HttpContext?.User.FindFirst("username")?.Value ?? "Unknown";
+
+            db.AuditLogs.Add(new AuditLog
+            {
+                Action = action,
+                EntityName = entityName,
+                EntityId = entityId,
+                PerformedBy = username,
+                PerformedAt = DateTime.UtcNow,
+                Details = details
+            });
+            await db.SaveChangesAsync();
         }
     }
 }

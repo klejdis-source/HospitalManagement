@@ -141,4 +141,9 @@ public class Query
     }
 
 
+    [Authorize(Roles = new[] { "Admin" })]
+    public async Task<List<AuditLog>> GetAuditLogs([Service] HospitalDbContext db) =>
+    await db.AuditLogs.OrderByDescending(a => a.PerformedAt).ToListAsync();
+
+
 }
